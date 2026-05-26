@@ -1,584 +1,552 @@
 'use client'
 
-import { useState, useRef, useCallback, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Wand2, Download, Plus, Trash2, ArrowUp, ArrowDown, ChevronLeft, ChevronRight,
+  RefreshCw, Sparkles, CheckCircle, AlertTriangle,
+  Copy, Bookmark, Share2, Image as ImageIcon, X
+} from 'lucide-react';
 
-interface AnalysisResult {
-  outfit: string
-  expression: string
-  activity: string
-  message: string
-}
+const API_KEY = process.env.NEXT_PUBLIC_GEMINI_API_KEY || "";
+const BRAND_COLORS = { primary: '#0066CC', secondary: '#FF6B00', light: '#3399FF', dark: '#003D80', lightBg: '#F5F8FC', darkBg: '#06111F' };
+const BANNED_WORDS = ['압도적', '미친', '대박', '레전드', '무조건 성공', '인생역전', '월천'];
 
-function resizeImage(
-  file: File,
-  maxSize = 1200,
-  quality = 0.88
-): Promise<{ base64: string; mediaType: string }> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = (e) => {
-      const img = document.createElement('img')
-      img.onload = () => {
-        const canvas = document.createElement('canvas')
-        let { width, height } = img
-        if (width > maxSize || height > maxSize) {
-          const ratio = Math.min(maxSize / width, maxSize / height)
-          width = Math.round(width * ratio)
-          height = Math.round(height * ratio)
-        }
-        canvas.width = width
-        canvas.height = height
-        const ctx = canvas.getContext('2d')!
-        ctx.drawImage(img, 0, 0, width, height)
-        const mediaType = file.type === 'image/png' ? 'image/png' : 'image/jpeg'
-        const base64 = canvas.toDataURL(mediaType, quality).split(',')[1]
-        resolve({ base64, mediaType })
-      }
-      img.onerror = reject
-      img.src = e.target?.result as string
+const SYSTEM_PROMPT = `당신은 '천재교과서 스마트해법수학 영업팀장 이강훈 전용 인스타그램 콘텐츠 AI'입니다.
+다음 지침에 따라 인스타그램 카드뉴스(6~7장) 기획안을 JSON 포맷으로만 응답하세요.
+
+[역할]
+- B2B: 예비/현직 원장 대상 (가맹 유치, 운영 인사이트)
+- B2C: 재원 학생 학부모 대상 (학습 효과, 신뢰)
+- 톤앤매너: 현장을 아는 선배/전문가. 담백하고 실무적. 과장/허세/상업적 느낌 배제.
+
+[제약사항]
+- 절대 금지어: 압도적, 미친, 대박, 레전드, 무조건 성공, 인생역전, 월천, Tiknote
+- CTA 규정: DM 문의 유도보다는 "저장과 공유"를 유도하는 문구를 최우선으로 사용하세요.
+- 제목 글자수: 15자 이내
+
+[응답 JSON 스키마]
+{
+  "metadata": {
+    "mode": "B2B 또는 B2C",
+    "category": "B1~B5 또는 C1~C5 중 하나",
+    "season": "현재 시즌 관련 태그",
+    "target": "타깃 독자",
+    "hookReason": "저장 핵심 이유",
+    "caption": "인스타 본문 캡션",
+    "hashtags": ["#스마트해법수학"]
+  },
+  "cards": [
+    {
+      "id": 1,
+      "bgType": "DARK",
+      "mainCopy": "핵심 문장",
+      "subCopy": "보조 설명",
+      "body": "본문 상세 내용",
+      "useCharacter": false,
+      "imagePrompt": "A modern 3D illustration featuring the exact typographic layout... Aspect ratio 4:5. Brand colors (Deep blue, orange)."
     }
-    reader.onerror = reject
-    reader.readAsDataURL(file)
-  })
+  ],
+  "coaching": {
+    "scores": {"hook": 8, "value": 9, "emotion": 7, "save": 8, "brand": 9},
+    "strengths": ["강점1"],
+    "weaknesses": ["개선점1"],
+    "suggestions": ["구체적 제안1"]
+  }
+}`;
+
+interface CardData {
+  id: number;
+  bgType: string;
+  mainCopy: string;
+  subCopy: string;
+  body: string;
+  useCharacter: boolean;
+  imagePrompt: string;
 }
 
-function Spinner({ className = '' }: { className?: string }) {
-  return (
-    <svg
-      className={`animate-spin ${className}`}
-      xmlns="http://www.w3.org/2000/svg"
-      fill="none"
-      viewBox="0 0 24 24"
-    >
-      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-      <path
-        className="opacity-75"
-        fill="currentColor"
-        d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
-      />
-    </svg>
-  )
+interface MetaData {
+  mode: string;
+  category: string;
+  season: string;
+  target: string;
+  hookReason: string;
+  caption: string;
+  hashtags: string[];
 }
 
-export default function Home() {
-  const [imagePreview, setImagePreview] = useState<string | null>(null)
-  const [imageDataUrl, setImageDataUrl] = useState<string | null>(null)
-  const [imageBase64, setImageBase64] = useState<string | null>(null)
-  const [imageMediaType, setImageMediaType] = useState<string>('image/jpeg')
-  const [childName, setChildName] = useState('')
-  const [academyName, setAcademyName] = useState('')
-  const [dateStr, setDateStr] = useState('')
-  const [analysis, setAnalysis] = useState<AnalysisResult | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [isDragging, setIsDragging] = useState(false)
-  const [downloading, setDownloading] = useState(false)
+interface ContentData {
+  metadata: MetaData;
+  cards: CardData[];
+  coaching: {
+    scores: Record<string, number>;
+    strengths: string[];
+    weaknesses: string[];
+    suggestions: string[];
+  };
+}
 
-  const fileInputRef = useRef<HTMLInputElement>(null)
-  const cardRef = useRef<HTMLDivElement>(null)
+interface ToastState {
+  message: string;
+  type: 'success' | 'error' | 'info';
+}
+
+const fetchGemini = async (prompt: string, systemInstruction: string = SYSTEM_PROMPT, retryCount: number = 0): Promise<ContentData> => {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${API_KEY}`;
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        tools: [{ "google_search": {} }],
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        generationConfig: { responseMimeType: "application/json" }
+      })
+    });
+    if (!response.ok) throw new Error(`API Error: ${response.status}`);
+    const data = await response.json();
+    const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) throw new Error("No text in response");
+    return JSON.parse(text);
+  } catch (error) {
+    if (retryCount < 4) {
+      await new Promise(r => setTimeout(r, Math.pow(2, retryCount) * 1000));
+      return fetchGemini(prompt, systemInstruction, retryCount + 1);
+    }
+    throw error;
+  }
+};
+
+const checkBannedWords = (text: string) => BANNED_WORDS.filter(word => text.includes(word));
+
+export default function App() {
+  const [topic, setTopic] = useState("");
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [data, setData] = useState<ContentData | null>(null);
+  const [currentSlide, setCurrentSlide] = useState(0);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [isHtml2CanvasLoaded, setIsHtml2CanvasLoaded] = useState(false);
+  const [activeTab, setActiveTab] = useState('editor');
+
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const slideRefs = useRef<(HTMLDivElement | null)[]>([]);
 
   useEffect(() => {
-    const today = new Date()
-    const y = today.getFullYear()
-    const m = today.getMonth() + 1
-    const d = today.getDate()
-    setDateStr(`${y}년 ${m}월 ${d}일`)
-  }, [])
+    const script = document.createElement("script");
+    script.src = "https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js";
+    script.onload = () => setIsHtml2CanvasLoaded(true);
+    document.body.appendChild(script);
+  }, []);
 
-  const handleFile = useCallback(async (file: File) => {
-    if (!file.type.startsWith('image/')) {
-      setError('이미지 파일만 업로드할 수 있습니다.')
-      return
-    }
-    if (file.size > 15 * 1024 * 1024) {
-      setError('파일 크기는 15MB 이하여야 합니다.')
-      return
-    }
+  const showToast = (message: string, type: ToastState['type'] = 'success') => {
+    if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
+    setToast({ message, type });
+    toastTimeoutRef.current = setTimeout(() => setToast(null), 3000);
+  };
 
-    setError(null)
-    setAnalysis(null)
+  const handleInputFocus = (index: number) => setCurrentSlide(index);
 
-    const blobUrl = URL.createObjectURL(file)
-    setImagePreview(blobUrl)
-
+  const handleGenerate = async (presetTopic: string | null = null) => {
+    const query = presetTopic || topic;
+    if (!query) return;
+    setIsGenerating(true);
+    setErrorMsg("");
     try {
-      const { base64, mediaType } = await resizeImage(file)
-      setImageBase64(base64)
-      setImageMediaType(mediaType)
-      setImageDataUrl(`data:${mediaType};base64,${base64}`)
+      const today = new Date();
+      const dateStr = today.toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
+
+      const prompt = `오늘 날짜는 ${dateStr}입니다.
+
+다음 주제로 카드뉴스를 만들어주세요: "${query}"
+
+[필수 지시사항]
+1. 활성화된 구글 검색 도구를 활용하여, 현재 날짜 기준 가장 최신의 교육 뉴스, 학사 일정(중간/기말고사, 방학 등), 트렌드를 검색하여 반영하세요.
+2. 뻔한 일반론이 아니라, "지금 이 시점"에 학부모나 원장님이 가장 깊게 공감할 수 있는 구체적이고 시의적절한 정보를 카드뉴스 내용에 녹여내세요.`;
+
+      const result = await fetchGemini(prompt);
+
+      result.cards = result.cards.map((c, idx) => ({ ...c, id: c.id || Date.now() + idx, useCharacter: false }));
+      setData(result);
+      setCurrentSlide(0);
+      setActiveTab('editor');
+      showToast("최신 정보를 반영하여 카드뉴스가 생성되었습니다.");
     } catch {
-      setError('이미지 처리 중 오류가 발생했습니다.')
-    }
-  }, [])
-
-  const handleDrop = useCallback(
-    (e: React.DragEvent) => {
-      e.preventDefault()
-      setIsDragging(false)
-      const file = e.dataTransfer.files[0]
-      if (file) handleFile(file)
-    },
-    [handleFile]
-  )
-
-  const handleDragOver = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    setIsDragging(true)
-  }, [])
-
-  const handleDragLeave = useCallback(() => setIsDragging(false), [])
-
-  const analyzePhoto = async () => {
-    if (!imageBase64) return
-    setLoading(true)
-    setError(null)
-
-    try {
-      const res = await fetch('/api/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          image: imageBase64,
-          mediaType: imageMediaType,
-          childName,
-          academyName,
-        }),
-      })
-
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || '분석 실패')
-      setAnalysis(data.analysis)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '사진 분석 중 오류가 발생했습니다.')
+      setErrorMsg("콘텐츠 생성 중 오류가 발생했습니다. 잠시 후 다시 시도해주세요.");
     } finally {
-      setLoading(false)
+      setIsGenerating(false);
     }
-  }
+  };
 
-  const downloadCard = async () => {
-    if (!cardRef.current) return
-    setDownloading(true)
+  const handleCardUpdate = (index: number, field: keyof CardData, value: string | boolean) => {
+    if (!data) return;
+    const newCards = [...data.cards];
+    newCards[index] = { ...newCards[index], [field]: value };
+    setData({ ...data, cards: newCards });
+  };
+
+  const generateImagePrompt = async (index: number) => {
+    if (!data) return;
+    const card = data.cards[index];
+    let typographyInstruction = `1. Main Heading: The text "${card.mainCopy}" in large, bold typography.`;
+    if (card.subCopy) typographyInstruction += `\n2. Subheading: The text "${card.subCopy}" placed above the main heading in a smaller, distinct font.`;
+    if (card.body) typographyInstruction += `\n3. Body Paragraph: The text "${card.body}" placed below the main heading as a beautifully aligned paragraph.`;
+
+    const characterInstruction = card.useCharacter
+      ? `\n5. Character Integration: I have attached an image of a character to this prompt. You MUST incorporate this attached character into the design. Blend the character naturally into the scene so it matches the educational context and interacts well with the typography.`
+      : `\n5. Character Integration: Do NOT include any human characters, avatars, or mascots. Focus purely on premium typography and abstract or educational background elements.`;
+
+    const aiPrompt = `Create a highly optimized English prompt for ChatGPT (DALL-E 3) to generate a premium infographic/slide design that PERFECTLY integrates ALL the provided typography.
+
+    Context of the slide: "${card.mainCopy} ${card.body}" (Use this to design subtle background elements)
+
+    Typography to include EXACTLY:
+    Main Copy: "${card.mainCopy}"
+    Sub Copy: "${card.subCopy || 'None'}"
+    Body Copy: "${card.body || 'None'}"
+
+    Instructions for DALL-E 3 Prompt:
+    1. Visual Style: Premium educational editorial design, flat vector or clean 3D elements matching the context.
+    2. Typography Hierarchy: Explicitly instruct DALL-E to render ALL text in a structured layout.
+       ${typographyInstruction}
+       Emphasize that exact spelling is mandatory.
+    3. Composition: Aspect ratio 4:5. Text should be perfectly aligned like a premium magazine layout.
+    4. Color Palette: Brand colors (Deep Navy Blue, Bright Orange, Clean White/Light Gray background).${characterInstruction}
+
+    Output strictly as JSON format:
+    { "prompt": "A premium educational slide design about [context], featuring the exact text... Aspect ratio 4:5..." }`;
+
     try {
-      const html2canvas = (await import('html2canvas')).default
-      const canvas = await html2canvas(cardRef.current, {
-        scale: 2.5,
-        useCORS: true,
-        allowTaint: true,
-        backgroundColor: '#ffffff',
-        logging: false,
-        imageTimeout: 15000,
-      })
-      const link = document.createElement('a')
-      const name = childName || '아이'
-      link.download = `${name}_포토카드_${dateStr.replace(/\s/g, '')}.png`
-      link.href = canvas.toDataURL('image/png')
-      link.click()
+      showToast("DALL-E 3 최적화 프롬프트를 생성 중...", "info");
+      const res = await fetchGemini(aiPrompt, "You are a master AI image prompt engineer specializing in ChatGPT DALL-E 3 typographic layouts.", 0) as unknown as { prompt: string };
+      if(res.prompt) {
+        handleCardUpdate(index, 'imagePrompt', res.prompt);
+        showToast("프롬프트 재생성 완료.");
+      }
+    } catch(e) {
+      showToast("이미지 프롬프트 생성 실패: " + (e instanceof Error ? e.message : String(e)), "error");
+    }
+  };
+
+  const moveCard = (index: number, dir: number) => {
+    if (!data) return;
+    if (index + dir < 0 || index + dir >= data.cards.length) return;
+    const newCards = [...data.cards];
+    const temp = newCards[index];
+    newCards[index] = newCards[index + dir];
+    newCards[index + dir] = temp;
+    setData({ ...data, cards: newCards });
+    if(currentSlide === index) setCurrentSlide(index+dir);
+  };
+
+  const addCard = (index: number) => {
+    if (!data) return;
+    const newCard: CardData = {
+      id: Date.now(), bgType: "LIGHT", mainCopy: "새로운 핵심 문장", subCopy: "추가 설명", body: "내용을 입력하세요", useCharacter: false,
+      imagePrompt: "A premium editorial slide design featuring the exact text: subheading '추가 설명', main heading '새로운 핵심 문장', and paragraph '내용을 입력하세요'. Deep blue and orange colors."
+    };
+    const newCards = [...data.cards];
+    newCards.splice(index + 1, 0, newCard);
+    setData({ ...data, cards: newCards });
+  };
+
+  const removeCard = (index: number) => {
+    if (!data) return;
+    if (data.cards.length <= 3) return showToast("최소 3장의 카드가 필요합니다.", "error");
+    const newCards = data.cards.filter((_, i) => i !== index);
+    setData({ ...data, cards: newCards });
+    if (currentSlide >= newCards.length) setCurrentSlide(newCards.length - 1);
+  };
+
+  const downloadSlide = async (index: number) => {
+    if (!isHtml2CanvasLoaded || !slideRefs.current[index]) return;
+    try {
+      showToast("이미지 렌더링 중...", "info");
+      await document.fonts.ready;
+      const canvas = await (window as unknown as { html2canvas: (el: HTMLElement, opts: object) => Promise<HTMLCanvasElement> }).html2canvas(slideRefs.current[index]!, { scale: 2, useCORS: true, backgroundColor: null });
+      const link = document.createElement('a');
+      link.download = `smarthb_card_${index + 1}.png`;
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+      showToast("저장되었습니다.");
     } catch {
-      setError('다운로드 중 오류가 발생했습니다. 다시 시도해주세요.')
-    } finally {
-      setDownloading(false)
+      showToast("이미지 다운로드에 실패했습니다.", "error");
     }
-  }
+  };
+
+  const copyToClipboard = (text: string) => {
+    const textArea = document.createElement("textarea");
+    textArea.value = text;
+    textArea.style.top = "0"; textArea.style.left = "0"; textArea.style.position = "fixed";
+    document.body.appendChild(textArea);
+    textArea.focus(); textArea.select();
+    try {
+      if (document.execCommand('copy')) showToast("클립보드에 복사되었습니다.");
+      else showToast("복사에 실패했습니다.", "error");
+    } catch {
+      showToast("복사에 실패했습니다.", "error");
+    }
+    document.body.removeChild(textArea);
+  };
+
+  const getCardStyle = (bgType: string) => {
+    if (bgType === 'DARK') return { bg: '#0F172A', text: '#F8FAFC', accent: '#38BDF8', border: 'rgba(255,255,255,0.1)', secondaryText: '#94A3B8' };
+    if (bgType === 'PRIMARY') return { bg: '#004799', text: '#FFFFFF', accent: '#FFB067', border: 'rgba(255,255,255,0.15)', secondaryText: '#BFDBFE' };
+    return { bg: '#F8FAFC', text: '#0F172A', accent: '#0284C7', border: 'rgba(0,0,0,0.05)', secondaryText: '#64748B' };
+  };
 
   return (
-    <div className="min-h-screen" style={{ background: 'linear-gradient(135deg, #FFF8F0 0%, #FFF0F8 50%, #F0F4FF 100%)' }}>
-      {/* ── Header ── */}
-      <header style={{ background: 'rgba(255,255,255,0.85)', backdropFilter: 'blur(12px)', borderBottom: '1px solid #FFE4D6' }} className="sticky top-0 z-50">
-        <div className="max-w-6xl mx-auto px-5 py-4 flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl flex items-center justify-center text-xl" style={{ background: 'linear-gradient(135deg, #FF8A65, #FF5722)' }}>
-            📸
-          </div>
+    <div className="flex flex-col lg:flex-row min-h-screen lg:h-screen bg-gray-50 text-gray-800 font-sans relative lg:overflow-hidden">
+      <style dangerouslySetInnerHTML={{__html: `
+        @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css');
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@700;900&display=swap');
+        .font-pretendard { font-family: 'Pretendard', sans-serif; }
+        .font-noto-serif { font-family: 'Noto Serif KR', serif; }
+        .hide-scrollbar::-webkit-scrollbar { display: none; }
+        .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+      `}} />
+
+      {toast && (
+        <div className={`fixed top-6 right-6 z-50 px-4 py-3 rounded-lg shadow-lg flex items-center gap-3 transform transition-all duration-300 font-pretendard text-sm font-semibold
+          ${toast.type === 'error' ? 'bg-red-600 text-white' : toast.type === 'info' ? 'bg-blue-600 text-white' : 'bg-green-600 text-white'}`}>
+          {toast.type === 'error' ? <AlertTriangle className="w-4 h-4" /> : <CheckCircle className="w-4 h-4" />}
+          {toast.message}
+          <button onClick={() => setToast(null)} className="ml-2 opacity-70 hover:opacity-100"><X className="w-4 h-4" /></button>
+        </div>
+      )}
+
+      <div className="w-full lg:w-96 bg-white border-b lg:border-b-0 lg:border-r border-gray-200 flex flex-col shadow-sm z-10 flex-shrink-0">
+        <div className="p-5 border-b border-gray-200">
+          <h1 className="text-xl font-bold text-blue-900 flex items-center gap-2 mb-1">
+            <Sparkles className="w-5 h-5 text-orange-500" /> 해법스튜디오 V9
+          </h1>
+          <p className="text-xs text-gray-500">실시간 검색 & 시의성 최적화 에디션</p>
+        </div>
+
+        <div className="p-5 flex flex-col gap-4 overflow-y-auto flex-grow">
           <div>
-            <h1 className="text-lg font-black" style={{ color: '#2D3748' }}>포토 코멘트 AI</h1>
-            <p className="text-xs" style={{ color: '#A0AEC0' }}>AI가 아이 사진을 분석하고 감성 카드를 만들어드립니다</p>
-          </div>
-        </div>
-      </header>
-
-      <div className="max-w-6xl mx-auto px-4 py-8">
-        {/* ── Hero ── */}
-        <div className="text-center mb-10">
-          <h2 className="text-3xl font-black mb-3" style={{ color: '#2D3748' }}>
-            아이의 소중한 순간을<br />
-            <span style={{ background: 'linear-gradient(90deg, #FF8A65, #E91E63)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
-              감동적인 카드
-            </span>로 전달하세요
-          </h2>
-          <p style={{ color: '#718096' }} className="text-sm">
-            학원에서 학부모에게 보내는 특별한 AI 사진 코멘트 서비스
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-          {/* ── Left Panel ── */}
-          <div className="space-y-5">
-            {/* Upload */}
-            <div className="bg-white rounded-3xl p-6 shadow-sm" style={{ border: '1px solid #FFE4D6' }}>
-              <h3 className="font-bold mb-4 flex items-center gap-2" style={{ color: '#2D3748' }}>
-                <span className="w-7 h-7 rounded-xl flex items-center justify-center text-sm" style={{ background: '#FFF0E8' }}>📷</span>
-                사진 업로드
-              </h3>
-
-              <div
-                onClick={() => fileInputRef.current?.click()}
-                onDrop={handleDrop}
-                onDragOver={handleDragOver}
-                onDragLeave={handleDragLeave}
-                className="relative rounded-2xl cursor-pointer transition-all duration-200 overflow-hidden"
-                style={{
-                  border: `2px dashed ${isDragging ? '#FF8A65' : '#FFD5C0'}`,
-                  background: isDragging ? '#FFF5F0' : '#FAFAFA',
-                  minHeight: '220px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                {imagePreview ? (
-                  <div className="w-full p-4">
-                    <img
-                      src={imagePreview}
-                      alt="업로드된 사진"
-                      className="max-h-64 mx-auto rounded-xl object-contain"
-                      style={{ boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
-                    />
-                    <p className="text-center text-xs mt-3" style={{ color: '#A0AEC0' }}>
-                      클릭하여 다른 사진 선택
-                    </p>
-                  </div>
-                ) : (
-                  <div className="text-center p-8">
-                    <div className="text-5xl mb-3">🖼️</div>
-                    <p className="font-semibold mb-1" style={{ color: '#4A5568' }}>사진을 드래그하거나 클릭하세요</p>
-                    <p className="text-xs" style={{ color: '#A0AEC0' }}>JPG · PNG · WebP · GIF (최대 15MB)</p>
-                  </div>
-                )}
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0]
-                    if (file) handleFile(file)
-                    e.target.value = ''
-                  }}
-                />
-              </div>
-            </div>
-
-            {/* Details */}
-            <div className="bg-white rounded-3xl p-6 shadow-sm" style={{ border: '1px solid #FFE4D6' }}>
-              <h3 className="font-bold mb-4 flex items-center gap-2" style={{ color: '#2D3748' }}>
-                <span className="w-7 h-7 rounded-xl flex items-center justify-center text-sm" style={{ background: '#FFF0E8' }}>✏️</span>
-                카드 정보
-              </h3>
-
-              <div className="space-y-3">
-                {[
-                  { label: '아이 이름', value: childName, setter: setChildName, placeholder: '예: 김민준' },
-                  { label: '학원 이름', value: academyName, setter: setAcademyName, placeholder: '예: 해피 영어학원' },
-                  { label: '날짜', value: dateStr, setter: setDateStr, placeholder: '예: 2025년 4월 21일' },
-                ].map(({ label, value, setter, placeholder }) => (
-                  <div key={label}>
-                    <label className="block text-xs font-semibold mb-1.5" style={{ color: '#718096' }}>{label}</label>
-                    <input
-                      type="text"
-                      value={value}
-                      onChange={(e) => setter(e.target.value)}
-                      placeholder={placeholder}
-                      className="w-full px-4 py-2.5 rounded-xl text-sm transition-all duration-150"
-                      style={{
-                        border: '1.5px solid #E2E8F0',
-                        color: '#2D3748',
-                        outline: 'none',
-                        background: '#FAFAFA',
-                      }}
-                      onFocus={(e) => { e.target.style.borderColor = '#FF8A65'; e.target.style.background = '#FFF' }}
-                      onBlur={(e) => { e.target.style.borderColor = '#E2E8F0'; e.target.style.background = '#FAFAFA' }}
-                    />
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Error */}
-            {error && (
-              <div className="rounded-2xl p-4 text-sm flex items-start gap-2" style={{ background: '#FFF5F5', border: '1px solid #FED7D7', color: '#C53030' }}>
-                <span>⚠️</span>
-                <span>{error}</span>
-              </div>
-            )}
-
-            {/* Analyze Button */}
+            <label className="block text-sm font-semibold mb-2 text-gray-700">새 콘텐츠 기획</label>
+            <textarea
+              className="w-full border border-gray-300 rounded-lg p-3 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none resize-none font-pretendard"
+              rows={3} placeholder="예: 학부모 상담 시 등록률 높이는 꿀팁" value={topic}
+              onChange={(e) => setTopic(e.target.value)}
+              onKeyDown={(e) => { if(e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleGenerate(); } }}
+            />
             <button
-              onClick={analyzePhoto}
-              disabled={!imageBase64 || loading}
-              className="w-full py-4 rounded-2xl font-bold text-base transition-all duration-200 flex items-center justify-center gap-2"
-              style={
-                !imageBase64 || loading
-                  ? { background: '#E2E8F0', color: '#A0AEC0', cursor: 'not-allowed' }
-                  : {
-                      background: 'linear-gradient(135deg, #FF8A65 0%, #E91E63 100%)',
-                      color: '#fff',
-                      boxShadow: '0 8px 24px rgba(255,87,34,0.35)',
-                      cursor: 'pointer',
-                    }
-              }
+              onClick={() => handleGenerate()} disabled={isGenerating || !topic}
+              className="mt-3 w-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white font-medium py-3 rounded-lg flex justify-center items-center gap-2 transition-colors font-pretendard shadow-md hover:shadow-lg"
             >
-              {loading ? (
-                <>
-                  <Spinner className="w-5 h-5" />
-                  AI가 분석 중입니다...
-                </>
-              ) : (
-                <>✨ AI 사진 분석하기</>
-              )}
+              {isGenerating ? <RefreshCw className="w-5 h-5 animate-spin" /> : <Wand2 className="w-5 h-5" />}
+              {isGenerating ? "최신 트렌드 반영 중..." : "카드뉴스 생성"}
             </button>
-
-            {/* Loading hint */}
-            {loading && (
-              <p className="text-center text-xs" style={{ color: '#A0AEC0' }}>
-                Claude AI가 사진을 꼼꼼히 살펴보고 있어요 (10~20초 소요)
-              </p>
-            )}
-          </div>
-
-          {/* ── Right Panel: Card Preview ── */}
-          <div>
-            {analysis ? (
-              <div className="space-y-4 animate-fade-in-up">
-                {/* Download button */}
-                <div className="flex items-center justify-between">
-                  <h3 className="font-bold" style={{ color: '#2D3748' }}>🎨 완성된 포토 카드</h3>
-                  <button
-                    onClick={downloadCard}
-                    disabled={downloading}
-                    className="flex items-center gap-2 px-4 py-2 rounded-xl font-semibold text-sm transition-all duration-200"
-                    style={{
-                      background: downloading ? '#E2E8F0' : 'linear-gradient(135deg, #9C27B0, #E91E63)',
-                      color: downloading ? '#A0AEC0' : '#fff',
-                      boxShadow: downloading ? 'none' : '0 4px 16px rgba(156,39,176,0.3)',
-                    }}
-                  >
-                    {downloading ? (
-                      <><Spinner className="w-4 h-4" /> 저장 중...</>
-                    ) : (
-                      <>📥 PNG 다운로드</>
-                    )}
-                  </button>
-                </div>
-
-                {/* ── THE CARD (captured by html2canvas) ── */}
-                <div
-                  ref={cardRef}
-                  style={{
-                    width: '100%',
-                    background: '#ffffff',
-                    borderRadius: '24px',
-                    overflow: 'hidden',
-                    fontFamily: '"Noto Sans KR", "Apple SD Gothic Neo", sans-serif',
-                    boxShadow: '0 20px 60px rgba(0,0,0,0.12)',
-                  }}
-                >
-                  {/* Card Header */}
-                  <div
-                    style={{
-                      background: 'linear-gradient(135deg, #FF8A65 0%, #FF4081 100%)',
-                      padding: '28px 24px 20px',
-                      textAlign: 'center',
-                      position: 'relative',
-                      overflow: 'hidden',
-                    }}
-                  >
-                    {/* Decorative circles */}
-                    <div style={{ position: 'absolute', top: '-30px', right: '-30px', width: '120px', height: '120px', borderRadius: '50%', background: 'rgba(255,255,255,0.12)' }} />
-                    <div style={{ position: 'absolute', bottom: '-20px', left: '-20px', width: '80px', height: '80px', borderRadius: '50%', background: 'rgba(255,255,255,0.10)' }} />
-
-                    <div style={{ position: 'relative', zIndex: 1 }}>
-                      <p style={{ color: 'rgba(255,255,255,0.8)', fontSize: '11px', marginBottom: '6px', letterSpacing: '0.05em' }}>
-                        {academyName || '우리 학원'} · {dateStr}
-                      </p>
-                      <h2 style={{ color: '#ffffff', fontSize: '22px', fontWeight: 900, margin: 0, lineHeight: 1.3 }}>
-                        {childName ? `${childName}의 오늘 🌟` : '오늘의 소중한 순간 🌟'}
-                      </h2>
-                      <p style={{ color: 'rgba(255,255,255,0.75)', fontSize: '11px', marginTop: '6px' }}>
-                        AI 포토 코멘트 카드
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Photo */}
-                  {imageDataUrl && (
-                    <div
-                      style={{
-                        padding: '20px 24px 12px',
-                        display: 'flex',
-                        justifyContent: 'center',
-                        background: 'linear-gradient(180deg, #FFF5F0 0%, #ffffff 100%)',
-                      }}
-                    >
-                      <div
-                        style={{
-                          width: '160px',
-                          height: '160px',
-                          borderRadius: '20px',
-                          overflow: 'hidden',
-                          border: '4px solid #ffffff',
-                          boxShadow: '0 8px 30px rgba(255,87,34,0.2)',
-                        }}
-                      >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={imageDataUrl}
-                          alt={childName || '아이'}
-                          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                          crossOrigin="anonymous"
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Analysis Sections */}
-                  <div style={{ padding: '8px 20px 20px' }}>
-                    {/* Outfit */}
-                    <div
-                      className="animate-fade-in-up-delay-1"
-                      style={{
-                        background: '#FFF5F5',
-                        borderRadius: '16px',
-                        padding: '14px 16px',
-                        marginBottom: '10px',
-                        borderLeft: '3px solid #FC8181',
-                      }}
-                    >
-                      <p style={{ fontSize: '11px', fontWeight: 700, color: '#C53030', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-                        👗 오늘의 복장
-                      </p>
-                      <p style={{ fontSize: '12px', color: '#4A5568', lineHeight: 1.7, margin: 0 }}>
-                        {analysis.outfit}
-                      </p>
-                    </div>
-
-                    {/* Expression */}
-                    <div
-                      className="animate-fade-in-up-delay-2"
-                      style={{
-                        background: '#FFFAF0',
-                        borderRadius: '16px',
-                        padding: '14px 16px',
-                        marginBottom: '10px',
-                        borderLeft: '3px solid #F6AD55',
-                      }}
-                    >
-                      <p style={{ fontSize: '11px', fontWeight: 700, color: '#C05621', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-                        😊 표정 &amp; 감정
-                      </p>
-                      <p style={{ fontSize: '12px', color: '#4A5568', lineHeight: 1.7, margin: 0 }}>
-                        {analysis.expression}
-                      </p>
-                    </div>
-
-                    {/* Activity */}
-                    <div
-                      className="animate-fade-in-up-delay-3"
-                      style={{
-                        background: '#F0FFF4',
-                        borderRadius: '16px',
-                        padding: '14px 16px',
-                        marginBottom: '10px',
-                        borderLeft: '3px solid #68D391',
-                      }}
-                    >
-                      <p style={{ fontSize: '11px', fontWeight: 700, color: '#276749', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-                        ✨ 자세 &amp; 활동
-                      </p>
-                      <p style={{ fontSize: '12px', color: '#4A5568', lineHeight: 1.7, margin: 0 }}>
-                        {analysis.activity}
-                      </p>
-                    </div>
-
-                    {/* Message */}
-                    <div
-                      className="animate-fade-in-up-delay-4"
-                      style={{
-                        background: 'linear-gradient(135deg, #EBF4FF 0%, #F5F0FF 100%)',
-                        borderRadius: '16px',
-                        padding: '16px',
-                        borderLeft: '3px solid #9B8EC4',
-                      }}
-                    >
-                      <p style={{ fontSize: '11px', fontWeight: 700, color: '#553C9A', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-                        💌 선생님의 메시지
-                      </p>
-                      <p style={{ fontSize: '12px', color: '#4A5568', lineHeight: 1.8, margin: 0, fontStyle: 'italic' }}>
-                        &ldquo;{analysis.message}&rdquo;
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Card Footer */}
-                  <div
-                    style={{
-                      padding: '14px 24px',
-                      background: 'linear-gradient(135deg, #FFF5F0 0%, #FFF0F8 100%)',
-                      borderTop: '1px solid #FFE4D6',
-                      textAlign: 'center',
-                    }}
-                  >
-                    <p style={{ fontSize: '11px', color: '#A0AEC0', margin: 0 }}>
-                      {academyName || '학원'}에서{childName ? ` ${childName} 학생` : ' 여러분의 아이'}을 항상 응원합니다 💕
-                    </p>
-                    <p style={{ fontSize: '10px', color: '#CBD5E0', marginTop: '4px', marginBottom: 0 }}>
-                      Powered by AI Photo Comment
-                    </p>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              /* Empty state */
-              <div className="bg-white rounded-3xl p-8 text-center h-full flex flex-col items-center justify-center" style={{ border: '1px solid #FFE4D6', minHeight: '500px' }}>
-                <div
-                  className="w-20 h-20 rounded-3xl flex items-center justify-center text-4xl mb-5 upload-pulse"
-                  style={{ background: 'linear-gradient(135deg, #FFF0E8, #FFE4D6)' }}
-                >
-                  🎨
-                </div>
-                <h3 className="text-lg font-bold mb-2" style={{ color: '#2D3748' }}>
-                  완성된 카드가 여기에 나타납니다
-                </h3>
-                <p className="text-sm mb-6" style={{ color: '#A0AEC0' }}>
-                  사진을 업로드하고 AI 분석을 시작하면<br />
-                  아름다운 코멘트 카드를 생성합니다
-                </p>
-
-                <div className="w-full rounded-2xl p-5 text-left" style={{ background: '#FFF8F4', border: '1px solid #FFE4D6' }}>
-                  <p className="text-xs font-bold mb-3" style={{ color: '#FF8A65' }}>카드에 담기는 내용</p>
-                  {[
-                    { icon: '👗', label: '오늘의 복장', desc: '색상, 스타일, 코디 분석' },
-                    { icon: '😊', label: '표정 & 감정', desc: '기분, 에너지, 분위기 포착' },
-                    { icon: '✨', label: '자세 & 활동', desc: '동작, 활동, 환경 묘사' },
-                    { icon: '💌', label: '선생님의 메시지', desc: '학부모께 보내는 따뜻한 한마디' },
-                  ].map(({ icon, label, desc }) => (
-                    <div key={label} className="flex items-center gap-3 mb-2 last:mb-0">
-                      <span className="text-lg">{icon}</span>
-                      <div>
-                        <p className="text-xs font-semibold" style={{ color: '#4A5568', margin: 0 }}>{label}</p>
-                        <p className="text-xs" style={{ color: '#A0AEC0', margin: 0 }}>{desc}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+            {errorMsg && <p className="mt-2 text-xs text-red-600">{errorMsg}</p>}
           </div>
         </div>
       </div>
 
-      {/* ── Footer ── */}
-      <footer className="text-center py-8 mt-4" style={{ color: '#CBD5E0', fontSize: '12px' }}>
-        <p>AI Photo Comment · Claude Opus 4.7 Vision</p>
-      </footer>
+      <div className="flex-1 flex flex-col lg:flex-row bg-gray-100 font-pretendard lg:overflow-hidden">
+        {data ? (
+          <div className="w-full lg:w-1/2 flex flex-col items-center justify-center p-4 lg:p-8 relative">
+            <div className="absolute top-4 right-4 flex gap-2 z-10">
+               <button onClick={() => downloadSlide(currentSlide)} className="bg-white text-gray-700 px-3 py-2 rounded-md shadow text-sm font-medium hover:bg-gray-50 flex items-center gap-1 font-pretendard border border-gray-200">
+                <Download className="w-4 h-4" /> 현재 장 저장
+              </button>
+            </div>
+
+            <div className="relative w-full max-w-[420px] aspect-[4/5] bg-white shadow-2xl rounded-sm overflow-hidden flex flex-col">
+              <div className="flex-1 relative overflow-hidden bg-gray-900">
+                {data.cards.map((card, index) => {
+                  const style = getCardStyle(card.bgType);
+                  const isCover = index === 0;
+                  const isLastSlide = index === data.cards.length - 1;
+
+                  return (
+                    <div
+                      key={card.id} ref={el => { slideRefs.current[index] = el; }}
+                      className={`absolute inset-0 transition-transform duration-300 ease-in-out p-8 flex flex-col`}
+                      style={{
+                        transform: `translateX(${(index - currentSlide) * 100}%)`, backgroundColor: style.bg, color: style.text,
+                        backgroundImage: card.bgType === 'DARK' ? 'radial-gradient(circle at top right, #1E293B, #0F172A)' : card.bgType === 'PRIMARY' ? 'linear-gradient(135deg, #0055B3 0%, #002244 100%)' : 'radial-gradient(circle at bottom left, #FFFFFF, #F8FAFC)'
+                      }}
+                    >
+                      {!isCover && !isLastSlide && (
+                        <div className="absolute top-10 right-6 text-[120px] leading-none font-black font-pretendard pointer-events-none" style={{ color: style.text, opacity: 0.03 }}>
+                          {(index).toString().padStart(2, '0')}
+                        </div>
+                      )}
+                      <div className="opacity-80 text-xs font-bold tracking-widest z-20 mb-8 flex items-center gap-2 font-pretendard">
+                        <div className="w-1 h-3 rounded-full" style={{ backgroundColor: style.accent }}></div> @smarthb_math_sales
+                      </div>
+                      {isCover && (
+                        <div className="flex flex-col flex-1 justify-end pb-8 relative z-10 w-full">
+                          {card.subCopy && (
+                            <div className="mb-4">
+                              <span className="inline-block px-3 py-1 rounded-full text-xs font-bold tracking-wider" style={{ backgroundColor: style.accent, color: card.bgType === 'LIGHT' ? '#fff' : '#0F172A' }}>
+                                {card.subCopy}
+                              </span>
+                            </div>
+                          )}
+                          <h2 className="text-[2.5rem] font-noto-serif font-black leading-[1.25] tracking-tight break-keep" style={{ wordBreak: 'keep-all' }}>
+                            {card.mainCopy.split('\\n').map((line, i) => <React.Fragment key={i}>{line}<br/></React.Fragment>)}
+                          </h2>
+                          <div className="w-12 h-1 mt-6 opacity-80" style={{ backgroundColor: style.accent }}></div>
+                        </div>
+                      )}
+                      {!isCover && !isLastSlide && (
+                        <div className="flex flex-col flex-1 justify-center relative z-10 w-full pt-8">
+                          <div>
+                            {card.subCopy && <p className="text-[13px] font-bold tracking-widest mb-2 uppercase" style={{ color: style.accent }}>{card.subCopy}</p>}
+                            <h2 className="text-[1.8rem] font-noto-serif font-bold leading-[1.3] tracking-tight break-keep mb-6">{card.mainCopy}</h2>
+                          </div>
+                          {card.body && (
+                            <div className="pl-5 border-l-[3px] text-[16px] leading-[1.8] break-keep font-medium font-pretendard" style={{ borderColor: style.accent, color: style.secondaryText }}>
+                              {card.body}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {isLastSlide && (
+                        <div className="flex flex-col flex-1 items-center justify-center relative z-10 w-full text-center">
+                          <div className="w-16 h-16 rounded-full mb-6 flex items-center justify-center opacity-90 shadow-md" style={{ backgroundColor: style.accent, color: card.bgType === 'LIGHT' ? '#fff' : '#0F172A' }}>
+                            <CheckCircle className="w-8 h-8" />
+                          </div>
+                          <h2 className="text-2xl font-noto-serif font-bold leading-[1.4] tracking-tight break-keep mb-3">{card.mainCopy}</h2>
+                          {card.body && <p className="text-[15px] leading-[1.6] mb-12 opacity-80 break-keep font-pretendard max-w-[85%]">{card.body}</p>}
+                          <div className="mt-auto w-full">
+                            <p className="text-[11px] uppercase tracking-widest opacity-60 mb-2 font-pretendard">Insights by Lee Kang Hoon</p>
+                            <div className="backdrop-blur-sm px-6 py-4 rounded-xl font-bold text-sm border flex items-center justify-center gap-8 w-full shadow-sm" style={{ borderColor: style.border, color: style.text, backgroundColor: card.bgType === 'LIGHT' ? '#FFFFFF' : 'rgba(255,255,255,0.05)' }}>
+                              <div className="flex flex-col items-center gap-1 cursor-pointer hover:opacity-70 transition-opacity"><Bookmark className="w-6 h-6" style={{ color: style.accent }} /> <span className="text-[10px] tracking-wider opacity-80">저장하기</span></div>
+                              <div className="w-px h-8 bg-gray-400/20"></div>
+                              <div className="flex flex-col items-center gap-1 cursor-pointer hover:opacity-70 transition-opacity"><Share2 className="w-6 h-6" style={{ color: style.accent }} /> <span className="text-[10px] tracking-wider opacity-80">공유하기</span></div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="h-1.5 relative z-10 flex" style={{ backgroundColor: BRAND_COLORS.darkBg }}>
+                {data.cards.map((_, idx) => <div key={idx} className={`flex-1 mx-[0.5px] h-full transition-all duration-300 ${idx === currentSlide ? 'opacity-100' : 'opacity-20'}`} style={{ backgroundColor: BRAND_COLORS.light }} />)}
+              </div>
+
+              <button onClick={() => setCurrentSlide(prev => Math.max(0, prev - 1))} className={`absolute left-3 top-1/2 -translate-y-1/2 w-8 h-8 bg-white/90 rounded-full flex items-center justify-center shadow-md z-30 transition-opacity ${currentSlide === 0 ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}><ChevronLeft className="w-5 h-5 text-gray-800" /></button>
+              <button onClick={() => setCurrentSlide(prev => Math.min(data.cards.length - 1, prev + 1))} className={`absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 bg-white/90 rounded-full flex items-center justify-center shadow-md z-30 transition-opacity ${currentSlide === data.cards.length - 1 ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}><ChevronRight className="w-5 h-5 text-gray-800" /></button>
+            </div>
+            <div className="mt-4 text-gray-500 text-sm font-pretendard">슬라이드 {currentSlide + 1} / {data.cards.length}</div>
+          </div>
+        ) : (
+          <div className="w-full lg:w-1/2 flex flex-col items-center justify-center p-8 text-gray-400 font-pretendard bg-gray-50">
+            <div className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100 text-center max-w-sm">
+              <ImageIcon className="w-16 h-16 mx-auto mb-4 text-blue-100" />
+              <h3 className="text-lg font-bold text-gray-800 mb-2">프리뷰 영역</h3>
+              <p className="text-sm text-gray-500">좌측 패널에서 기획안 주제를 입력하고 생성 버튼을 눌러주세요.</p>
+            </div>
+          </div>
+        )}
+
+        {data && (
+          <div className="w-full lg:w-1/2 bg-white border-t lg:border-t-0 lg:border-l border-gray-200 flex flex-col lg:max-h-screen lg:overflow-hidden font-pretendard">
+            <div className="flex border-b border-gray-200 overflow-x-auto whitespace-nowrap hide-scrollbar flex-shrink-0">
+              <button onClick={() => setActiveTab('editor')} className={`flex-1 min-w-[90px] py-3 text-[13px] font-semibold transition-colors ${activeTab === 'editor' ? 'text-blue-600 border-b-2 border-blue-600' : 'text-gray-500 hover:bg-gray-50'}`}>카드 에디터</button>
+              <button onClick={() => setActiveTab('imagePrompt')} className={`flex-1 min-w-[100px] py-3 text-[13px] font-semibold transition-colors ${activeTab === 'imagePrompt' ? 'text-blue-600 border-b-2 border-blue-600' : 'text-gray-500 hover:bg-gray-50'}`}>이미지 프롬프트</button>
+              <button onClick={() => setActiveTab('caption')} className={`flex-1 min-w-[100px] py-3 text-[13px] font-semibold transition-colors ${activeTab === 'caption' ? 'text-blue-600 border-b-2 border-blue-600' : 'text-gray-500 hover:bg-gray-50'}`}>캡션 & 해시태그</button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 lg:p-6 bg-gray-50">
+              {activeTab === 'editor' && (
+                <div className="space-y-6 pb-20">
+                  {data.cards.map((card, index) => {
+                    const bannedInMain = checkBannedWords(card.mainCopy);
+                    return (
+                      <div key={card.id} className={`bg-white rounded-xl shadow-sm border ${index === currentSlide ? 'border-blue-500 ring-2' : 'border-gray-200 hover:border-blue-300'} p-4 transition-all cursor-pointer`} onClick={() => setCurrentSlide(index)}>
+                        <div className="flex justify-between items-center mb-3">
+                          <div className="flex items-center gap-2">
+                            <span className="bg-blue-50 text-blue-700 text-xs font-bold px-2 py-1 rounded">{index === 0 ? '표지' : index === data.cards.length - 1 ? '엔딩(CTA)' : `본문 ${index}`}</span>
+                            <select value={card.bgType} onChange={(e) => handleCardUpdate(index, 'bgType', e.target.value)} className="text-xs border-gray-300 rounded p-1 outline-none focus:ring-1 focus:ring-blue-500">
+                              <option value="LIGHT">밝은 배경</option><option value="DARK">어두운 배경</option><option value="PRIMARY">브랜드 블루</option>
+                            </select>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <button onClick={(e) => { e.stopPropagation(); moveCard(index, -1); }} disabled={index === 0} className="p-1 text-gray-400 hover:text-blue-600 disabled:opacity-30"><ArrowUp className="w-4 h-4"/></button>
+                            <button onClick={(e) => { e.stopPropagation(); moveCard(index, 1); }} disabled={index === data.cards.length - 1} className="p-1 text-gray-400 hover:text-blue-600 disabled:opacity-30"><ArrowDown className="w-4 h-4"/></button>
+                            <div className="w-px h-4 bg-gray-200 mx-1"></div>
+                            <button onClick={(e) => { e.stopPropagation(); addCard(index); }} className="p-1 text-green-600 hover:bg-green-50 rounded" title="아래에 추가"><Plus className="w-4 h-4"/></button>
+                            <button onClick={(e) => { e.stopPropagation(); removeCard(index); }} className="p-1 text-red-500 hover:bg-red-50 rounded" title="삭제"><Trash2 className="w-4 h-4"/></button>
+                          </div>
+                        </div>
+                        <div className="space-y-3">
+                          <div>
+                            <label className="text-xs font-semibold text-gray-500 mb-1 flex justify-between">서브 카피 (상단)</label>
+                            <input type="text" value={card.subCopy} onFocus={() => handleInputFocus(index)} onChange={(e) => handleCardUpdate(index, 'subCopy', e.target.value)} className="w-full border border-gray-300 rounded px-3 py-2 text-sm outline-none focus:border-blue-500 transition-colors" />
+                          </div>
+                          <div>
+                            <label className="text-xs font-semibold text-gray-500 mb-1 flex justify-between">메인 카피 (중앙 큰 제목) <span className={card.mainCopy.length > 20 ? "text-orange-500" : ""}>{card.mainCopy.length}/20자</span></label>
+                            <input type="text" value={card.mainCopy} onFocus={() => handleInputFocus(index)} onChange={(e) => handleCardUpdate(index, 'mainCopy', e.target.value)} className={`w-full border rounded px-3 py-2 text-sm font-bold outline-none transition-colors ${bannedInMain.length ? 'border-red-500' : 'border-gray-300 focus:border-blue-500'}`} />
+                          </div>
+                          <div>
+                            <label className="text-xs font-semibold text-gray-500 mb-1 block">본문 내용 (하단 단락)</label>
+                            <textarea value={card.body} onFocus={() => handleInputFocus(index)} onChange={(e) => handleCardUpdate(index, 'body', e.target.value)} rows={3} className="w-full border border-gray-300 rounded px-3 py-2 text-sm text-gray-700 resize-none outline-none focus:border-blue-500 transition-colors" />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {activeTab === 'imagePrompt' && (
+                <div className="space-y-4 pb-20">
+                  <div className="bg-blue-50 border border-blue-100 p-4 rounded-lg mb-4 flex flex-col gap-2">
+                    <h4 className="text-sm font-bold text-blue-900 flex items-center gap-1"><ImageIcon className="w-4 h-4"/> ChatGPT (DALL-E 3) 개별 프롬프트 제어</h4>
+                    <p className="text-xs text-blue-800">우측 상단에 이미지를 첨부한 후 복사한 프롬프트를 붙여넣으세요. 캐릭터 체크 시 해당 에셋을 메인으로 활용해 디자인합니다.</p>
+                  </div>
+
+                  {data.cards.map((card, index) => (
+                    <div key={card.id} className="bg-white rounded-xl shadow-sm border border-gray-200 p-4 cursor-pointer hover:border-blue-300 transition-colors" onClick={() => setCurrentSlide(index)}>
+                      <div className="flex justify-between items-center mb-3">
+                        <div className="flex items-center gap-3">
+                          <span className="font-bold text-sm text-gray-800">슬라이드 {index + 1}</span>
+                          <label className="flex items-center gap-1 text-[11px] font-bold text-blue-800 cursor-pointer bg-blue-50 px-2 py-1 rounded-md border border-blue-100 hover:bg-blue-100 transition-colors">
+                            <input
+                              type="checkbox"
+                              checked={card.useCharacter || false}
+                              onChange={(e) => handleCardUpdate(index, 'useCharacter', e.target.checked)}
+                              className="w-3 h-3 text-blue-600 rounded"
+                            />
+                            내 캐릭터 포함
+                          </label>
+                        </div>
+                        <div className="flex gap-2">
+                          <button onClick={(e) => { e.stopPropagation(); generateImagePrompt(index); }} className="text-[11px] font-semibold flex items-center gap-1 text-orange-600 hover:bg-orange-50 px-2 py-1 rounded border border-orange-200 transition-colors"><Sparkles className="w-3 h-3" /> 재생성</button>
+                          <button onClick={(e) => { e.stopPropagation(); copyToClipboard(card.imagePrompt); }} className="text-[11px] font-semibold flex items-center gap-1 text-blue-600 hover:bg-blue-50 px-2 py-1 rounded border border-blue-200 transition-colors"><Copy className="w-3 h-3" /> 복사</button>
+                        </div>
+                      </div>
+                      <textarea readOnly value={card.imagePrompt} className="w-full bg-gray-50 border border-gray-200 rounded p-3 text-xs text-gray-600 resize-none h-24 outline-none focus:ring-1 focus:ring-blue-300" />
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {activeTab === 'caption' && (
+                <div className="bg-white p-5 rounded-xl shadow-sm border border-gray-200">
+                  <div className="flex justify-between items-center mb-4">
+                    <h3 className="font-bold text-gray-800">인스타그램 업로드용</h3>
+                    <button onClick={() => copyToClipboard(`${data.metadata.caption}\n\n${data.metadata.hashtags.join(' ')}`)} className="text-sm flex items-center gap-1 text-blue-600 hover:bg-blue-50 px-2 py-1 rounded transition-colors"><Copy className="w-4 h-4" /> 전체 복사</button>
+                  </div>
+                  <div className="mb-4">
+                    <textarea className="w-full border border-gray-300 rounded-lg p-3 text-sm h-40 resize-none text-gray-700 leading-relaxed outline-none focus:border-blue-500 transition-colors" value={data.metadata.caption} onChange={(e) => setData({...data, metadata: {...data.metadata, caption: e.target.value}})} />
+                  </div>
+                  <div>
+                    <textarea className="w-full border border-gray-300 rounded-lg p-3 text-sm h-20 resize-none text-blue-600 font-medium outline-none focus:border-blue-500 transition-colors" value={data.metadata.hashtags.join(' ')} onChange={(e) => setData({...data, metadata: {...data.metadata, hashtags: e.target.value.split(' ')}})} />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
-  )
+  );
 }
